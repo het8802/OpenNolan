@@ -1,6 +1,6 @@
 # Gemini Provider Plan
 
-**Status: PLAN — rev 1**
+**Status: BUILT — rev 2**
 
 ## Intent
 
@@ -132,9 +132,12 @@ vendor implementation.
 | Existing editor regresses | No AI gate on editor routes; web build and editor tests | Existing suites + smoke |
 | Live model names change | Query provider, filter `generateContent`, cache briefly | Model-list tests |
 | Windows repo wrapper remains broken | Record baseline; run equivalent pytest/npm commands directly | Test report |
+| Agent command exposes a credential | Strip secret environment variables and block credential files | Security test |
 
 ## Review rounds
 
 | Round | Finding | Resolution |
 |---|---|---|
 | 1 | Orca and Claude CLI are unavailable on this host | Review could not be dispatched; recorded as a process blocker. Self-review retained the provider boundary, removed any editor rewrite, and added explicit tool/security and entitlement tests. |
+
+Implementation and verification evidence is recorded in [verification.md](verification.md).

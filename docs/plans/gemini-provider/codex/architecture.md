@@ -1,6 +1,6 @@
 # Gemini Provider Architecture
 
-**Status: IN PROGRESS**
+**Status: BUILT**
 
 Reasoning and risks: [plan.md](plan.md)
 

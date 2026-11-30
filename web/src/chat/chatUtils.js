@@ -9,6 +9,9 @@ export const AGENT_MODELS = [
   { id: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5' },
 ]
 export const DEFAULT_MODEL = AGENT_MODELS[0].id
+export const GEMINI_FALLBACK_MODELS = [
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', recommended: true },
+]
 
 import {
   IconFileText, IconPencil, IconTerminal, IconSearch, IconWorld,

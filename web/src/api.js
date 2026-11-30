@@ -103,6 +103,30 @@ export const connectApiKey = (api_key) =>
   }).then(json)
 export const disconnectAuth = () => fetch('/api/auth/disconnect', { method: 'POST' }).then(json)
 
+export const getAIProviders = () => fetch('/api/ai/providers').then(json)
+export const setDefaultAIProvider = (provider) =>
+  fetch('/api/ai/providers/default', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider }),
+  }).then(json)
+export const startGoogleOAuth = () =>
+  fetch('/api/ai/providers/gemini/oauth/start', { method: 'POST' }).then(json)
+export const connectGeminiApiKey = (api_key) =>
+  fetch('/api/ai/providers/gemini/api-key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ api_key }),
+  }).then(json)
+export const testGeminiConnection = () =>
+  fetch('/api/ai/providers/gemini/test', { method: 'POST' }).then(json)
+export const disconnectGemini = (method) =>
+  fetch('/api/ai/providers/gemini/disconnect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method }),
+  }).then(json)
+
 // In-app feedback (bug/feature/other). Stored locally + PostHog event + best-effort email.
 // Pass { debug_session } to attach a recorded editor session's analysis to the report.
 export const sendFeedback = (body) =>
@@ -298,13 +322,13 @@ export const saveThread = (id, tid, body) =>
 
 // Stream an agent turn. /chat is POST, so we read the SSE body off fetch
 // (EventSource can't POST). Yields one parsed event object per `data:` line.
-export async function* chatStream(id, message, thread_id, signal, model, mentions) {
+export async function* chatStream(id, message, thread_id, signal, model, mentions, provider) {
   const resp = await fetch(`/api/projects/${id}/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     // `mentions` is the @-mention sidecar: the composer never encodes a reference into the
     // prose, so the server resolves these paths rather than parsing the message.
-    body: JSON.stringify({ message, thread_id, model, mentions: mentions || [] }),
+    body: JSON.stringify({ message, thread_id, provider, model, mentions: mentions || [] }),
     signal,
   })
   if (!resp.ok) {

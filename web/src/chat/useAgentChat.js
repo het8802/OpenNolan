@@ -7,11 +7,18 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from '../api.js'
-import { isRenderCommand, AGENT_MODELS, DEFAULT_MODEL } from './chatUtils.js'
+import { isRenderCommand, AGENT_MODELS, DEFAULT_MODEL, GEMINI_FALLBACK_MODELS } from './chatUtils.js'
 import { track } from '../analytics/track.js'
 
 const MODEL_KEY = 'st.agentModel.v1'   // remembered agent-model choice (a global preference)
+const PROVIDER_KEY = 'st.aiProvider.v1'
 const VALID_MODEL_IDS = new Set(AGENT_MODELS.map(m => m.id))
+const providerModelKey = provider => `st.agentModel.${provider}.v1`
+
+function firstConfiguredProvider(aiStatus) {
+  const entry = Object.entries(aiStatus?.providers || {}).find(([, item]) => item.configured)
+  return entry ? entry[1].id || entry[0] : ''
+}
 
 function loadModel() {
   try {
@@ -21,7 +28,19 @@ function loadModel() {
   return DEFAULT_MODEL
 }
 
-export function useAgentChat(projectId, { onError, onAuthError } = {}) {
+function storedModelFor(provider, aiStatus) {
+  let saved = ''
+  try {
+    saved = localStorage.getItem(providerModelKey(provider))
+      || (provider === 'claude' ? localStorage.getItem(MODEL_KEY) : '')
+      || ''
+  } catch { /* best effort */ }
+  const available = aiStatus?.providers?.[provider]?.models || []
+  if (available.some(item => item.id === saved)) return saved
+  return available[0]?.id || (provider === 'gemini' ? GEMINI_FALLBACK_MODELS[0].id : loadModel())
+}
+
+export function useAgentChat(projectId, { onError, onAuthError, aiStatus } = {}) {
   const [messages, setMessages] = useState([])
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
@@ -34,16 +53,57 @@ export function useAgentChat(projectId, { onError, onAuthError } = {}) {
   const [threads, setThreads] = useState([])                  // chat threads for the project
   const threadsRef = useRef(0)                                // count for telemetry; see below
   const [activeThread, setActiveThread] = useState(null)      // current thread id
-  const [model, setModelState] = useState(loadModel)          // UI-selected agent model
+  const [provider, setProviderState] = useState(() => {
+    try {
+      const saved = localStorage.getItem(PROVIDER_KEY)
+      if (saved && aiStatus?.providers?.[saved]?.configured) return saved
+    } catch { /* localStorage unavailable */ }
+    return aiStatus?.default_provider || firstConfiguredProvider(aiStatus) || 'claude'
+  })
+  const providerModels = aiStatus?.providers?.[provider]?.models || []
+  const fallbackModels = provider === 'gemini' ? GEMINI_FALLBACK_MODELS : AGENT_MODELS
+  const models = providerModels.length ? providerModels : fallbackModels
+  const [model, setModelState] = useState(() => storedModelFor(provider, aiStatus))
 
   // Remember the model choice globally (survives reloads + project switches).
   const setModel = useCallback((id) => {
     setModelState(id)
-    try { localStorage.setItem(MODEL_KEY, id) } catch { /* best effort */ }
-  }, [])
+    try {
+      localStorage.setItem(providerModelKey(provider), id)
+      if (provider === 'claude') localStorage.setItem(MODEL_KEY, id)
+    } catch { /* best effort */ }
+  }, [provider])
+
+  const setProvider = useCallback((id) => {
+    setProviderState(id)
+    setModelState(storedModelFor(id, aiStatus))
+    try { localStorage.setItem(PROVIDER_KEY, id) } catch { /* best effort */ }
+  }, [aiStatus])
+
+  useEffect(() => {
+    const updateModel = event => {
+      if (provider === 'gemini' && event.detail) setModelState(event.detail)
+    }
+    window.addEventListener('opennolan-ai-model', updateModel)
+    return () => window.removeEventListener('opennolan-ai-model', updateModel)
+  }, [provider])
+
+  useEffect(() => {
+    if (!aiStatus) return
+    const selected = aiStatus.providers?.[provider]
+    if (!selected?.configured) {
+      const nextProvider = aiStatus.default_provider || firstConfiguredProvider(aiStatus)
+      if (nextProvider) setProvider(nextProvider)
+      return
+    }
+    if (selected?.models?.length && !selected.models.some(item => item.id === model)) {
+      setModelState(selected.models[0].id)
+    }
+  }, [aiStatus, provider, model, setProvider])
 
   const messagesRef = useRef([])      // latest messages, for thread persistence
   const sessionIdRef = useRef(null)   // latest agent session_id
+  const providerSessionsRef = useRef({})
   const resolvingCapRef = useRef(false) // guards resolveCapability against a double-fire (install-done + decline click)
   const abortRef = useRef(null)       // aborts the in-flight chat stream (Stop)
   const onErrorRef = useRef(onError)  // decouple from a non-memoized onError so handlers stay stable
@@ -51,6 +111,9 @@ export function useAgentChat(projectId, { onError, onAuthError } = {}) {
   useEffect(() => { onErrorRef.current = onError })
   useEffect(() => { onAuthErrorRef.current = onAuthError })
   useEffect(() => { messagesRef.current = messages }, [messages])
+  useEffect(() => {
+    sessionIdRef.current = providerSessionsRef.current[provider] || null
+  }, [provider])
 
   const showError = useCallback((e) => { onErrorRef.current?.(e) }, [])
 
@@ -65,6 +128,7 @@ export function useAgentChat(projectId, { onError, onAuthError } = {}) {
     setToolResults({})
     setInput('')
     sessionIdRef.current = null
+    providerSessionsRef.current = {}
   }, [])
 
   // '+' new chat: start a fresh thread (created lazily on first message).
@@ -90,13 +154,17 @@ export function useAgentChat(projectId, { onError, onAuthError } = {}) {
       const rec = await api.getThread(projectId, tid)
       clearChat()
       setMessages(rec.messages || [])
-      sessionIdRef.current = rec.session_id || null
+      providerSessionsRef.current = rec.provider_sessions || {}
+      sessionIdRef.current = providerSessionsRef.current[provider]
+        || (provider === 'claude' ? rec.session_id : null)
       setActiveThread(tid)
       track('thread_lifecycle', {
-        action: 'switched', n_threads: threadsRef.current, session_resumed: !!rec.session_id,
+        action: 'switched',
+        n_threads: threadsRef.current,
+        session_resumed: !!sessionIdRef.current,
       })
     } catch (e) { showError(e) }
-  }, [projectId, clearChat, showError])
+  }, [projectId, provider, clearChat, showError])
 
   const deriveTitle = useCallback((msgs) => {
     const firstUser = (msgs || []).find(m => m.role === 'user')
@@ -109,6 +177,7 @@ export function useAgentChat(projectId, { onError, onAuthError } = {}) {
     api.saveThread(projectId, tid, {
       messages: messagesRef.current,
       session_id: sessionIdRef.current,
+      provider_sessions: providerSessionsRef.current,
       title: deriveTitle(messagesRef.current),
     }).then(() => refreshThreads()).catch(() => {})
   }, [projectId, deriveTitle, refreshThreads])
@@ -147,7 +216,15 @@ export function useAgentChat(projectId, { onError, onAuthError } = {}) {
     abortRef.current = controller
     let delivered = false
     try {
-      for await (const evt of api.chatStream(projectId, message, tid, controller.signal, model, mentions)) {
+      for await (const evt of api.chatStream(
+        projectId,
+        message,
+        tid,
+        controller.signal,
+        model,
+        mentions,
+        provider,
+      )) {
         if (evt.type === 'assistant') {
           setMessages(m => {
             const last = m[m.length - 1]
@@ -167,7 +244,10 @@ export function useAgentChat(projectId, { onError, onAuthError } = {}) {
           }
         } else if (evt.type === 'result') {
           setRenderingStage(null)
-          if (evt.session_id) sessionIdRef.current = evt.session_id
+          if (evt.session_id) {
+            sessionIdRef.current = evt.session_id
+            providerSessionsRef.current[provider] = evt.session_id
+          }
           setMessages(m => {
             // Finalize the last assistant_stream -> assistant (KEEP its text), then append the result line.
             const last = m[m.length - 1]
@@ -192,7 +272,8 @@ export function useAgentChat(projectId, { onError, onAuthError } = {}) {
         } else if (evt.type === 'auth_error') {
           // Credential problem (expired/revoked token, rejected key). Surface it AND nudge the
           // app to re-check auth so the reconnect box appears above the composer.
-          setMessages(m => [...m, { role: 'error', text: evt.detail || 'Claude authentication failed — reconnect your account.' }])
+          const detail = evt.detail || 'AI provider authentication failed. Reconnect your account.'
+          setMessages(m => [...m, { role: 'error', text: detail }])
           onAuthErrorRef.current?.()
         } else if (evt.type === 'error') {
           setMessages(m => [...m, { role: 'error', text: evt.detail }])
@@ -202,7 +283,8 @@ export function useAgentChat(projectId, { onError, onAuthError } = {}) {
     } catch (e) {
       if (e.name === 'AbortError' || controller.signal.aborted) {
         setRenderingStage(null)
-        setMessages(m => [...m, { role: 'note', text: '■ Stopped. Your next message resumes this session with its context.' }])
+        const stopped = '■ Stopped. Your next message resumes this session with its context.'
+        setMessages(m => [...m, { role: 'note', text: stopped }])
         // A stop is not a failure: the agent received the message (and its sidecar) before
         // the user interrupted it, so there is nothing for the caller to hold on to.
         delivered = true
@@ -229,7 +311,7 @@ export function useAgentChat(projectId, { onError, onAuthError } = {}) {
       if (tid) setTimeout(() => persistThread(tid), 0)
     }
     return delivered
-  }, [input, projectId, busy, renderingStage, activeThread, model, deriveTitle, persistThread])
+  }, [input, projectId, busy, renderingStage, activeThread, model, provider, deriveTitle, persistThread])
 
   const stop = useCallback(async () => {
     if (!projectId) return
@@ -321,7 +403,7 @@ export function useAgentChat(projectId, { onError, onAuthError } = {}) {
     projectId,
     messages, input, setInput, busy,
     pendingConfirm, pendingQuestion, pendingKeyRequest, pendingCapability, renderingStage, toolResults,
-    threads, activeThread, model, setModel,
+    threads, activeThread, provider, setProvider, models, model, setModel,
     send, stop, newChat, loadThread, resolveConfirm, answerQuestion, provideKey, skipKeyRequest,
     resolveCapability,
   }
