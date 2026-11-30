@@ -51,6 +51,7 @@ def create_thread(
         "created_at": ts,
         "updated_at": ts,
         "session_id": None,
+        "provider_sessions": {},
         "messages": [],
     }
     atomic_write_json(_thread_path(projects_dir, project_id, thread_id), record)
@@ -97,6 +98,7 @@ def save_thread(
     *,
     messages: list[Any],
     session_id: Optional[str] = None,
+    provider_sessions: Optional[dict[str, str]] = None,
     title: Optional[str] = None,
     updated_at: Optional[str] = None,
 ) -> dict[str, Any]:
@@ -115,6 +117,11 @@ def save_thread(
         "created_at": existing.get("created_at", _now_iso()),
         "updated_at": updated_at or _now_iso(),
         "session_id": session_id if session_id is not None else existing.get("session_id"),
+        "provider_sessions": (
+            provider_sessions
+            if provider_sessions is not None
+            else existing.get("provider_sessions", {})
+        ),
         "messages": messages,
     }
     atomic_write_json(_thread_path(projects_dir, project_id, thread_id), record)

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import * as api from './api.js'
 import { LineChart } from './components/LineChart.jsx'
-import { IconKey, IconEye, IconEyeOff, IconCheck, IconX, IconAlert, IconMessage, ClaudeLogo, IconMovie, IconMic, IconStar, IconMusic, IconListDetails, IconFileText, IconChevron, IconCalendar, IconPencil } from './components/icons.jsx'
+import { IconKey, IconEye, IconEyeOff, IconCheck, IconX, IconAlert, IconMessage, IconMovie, IconMic, IconStar, IconMusic, IconListDetails, IconFileText, IconChevron, IconCalendar, IconPencil } from './components/icons.jsx'
 import Studio from './studio/Studio.jsx'
 import ChatPanel from './chat/ChatPanel.jsx'
 import CapabilitiesModal from './CapabilitiesModal.jsx'
@@ -10,9 +10,9 @@ import { FolderNav, useFolderBrowse, uploadKindFor, uploadDirLabel } from './com
 import AssetModal from './components/AssetModal.jsx'
 import ReceiveModal from './components/ReceiveModal.jsx'
 import { useAgentChat } from './chat/useAgentChat.js'
-import { useAuth } from './auth/useAuth.js'
+import { useAIProviders } from './ai/useAIProviders.js'
 import { track } from './analytics/track.js'
-import ConnectClaudeModal from './auth/ConnectClaudeModal.jsx'
+import AIProvidersModal from './ai/AIProvidersModal.jsx'
 import ContentCalendar from './contentCalendar/ContentCalendar.jsx'
 import ScheduleModal from './contentCalendar/ScheduleModal.jsx'
 
@@ -56,12 +56,16 @@ export default function App() {
 
   // Anthropic account auth — one instance for the whole app (sign-in CTA, top-right re-auth,
   // in-chat reconnect box). The backend is the source of truth; refresh() re-checks on demand.
-  const auth = useAuth()
+  const auth = useAIProviders()
 
   // All agent-chat state + handlers live in one hook so the pipeline window and the editor
   // share a single conversation (revived from disk whenever `selected` changes). A turn-level auth
   // failure calls onAuthError → re-check auth so the reconnect surfaces immediately.
-  const chat = useAgentChat(selected, { onError: showError, onAuthError: () => auth.refresh() })
+  const chat = useAgentChat(selected, {
+    onError: showError,
+    onAuthError: () => auth.refresh(),
+    aiStatus: auth.status,
+  })
 
   useEffect(() => {
     api.getPipelines().then(d => setPipelines(d.pipelines || [])).catch(showError)
@@ -110,7 +114,7 @@ export default function App() {
   useEffect(() => {
     if (!showConnect) return
     track('auth_prompt_shown', {
-      reason: auth.status?.needs_reauth ? 'needs_reauth' : (auth.status?.authenticated ? 'chat_503' : 'first_run'),
+      reason: auth.status?.mode === 'ai' ? 'chat_503' : 'first_run',
       entrypoint: editing ? 'editor' : (selected ? 'project' : 'settings'),
     })
   }, [showConnect])
@@ -138,10 +142,10 @@ export default function App() {
 
   // One connect/reconnect modal, shared across every view (dashboard, editor, project).
   const connectModal = showConnect && (
-    <ConnectClaudeModal
-      initialStatus={auth.status}
+    <AIProvidersModal
+      status={auth.status}
       onClose={() => setShowConnect(false)}
-      onConnected={() => { setShowConnect(false); auth.refresh(); showOk('Connected to Claude') }}
+      onChanged={() => auth.refresh()}
     />
   )
 
@@ -264,8 +268,8 @@ function Dashboard({ pipelines, styles = [], projects, onOpen, onCreate, onCalen
   const [showFeedback, setShowFeedback] = useState(false)
   const sorted = [...projects].sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
   // auth === null while the first status check is in flight — don't flash the CTA before we know.
-  const connected = auth?.authenticated
-  const needsReauth = !!auth?.needs_reauth
+  const connected = auth?.mode === 'ai'
+  const needsReauth = Object.values(auth?.providers || {}).some(provider => provider.needs_reauth)
   return (
     <div className="dashboard">
       <header className="dash-header">
@@ -275,8 +279,8 @@ function Dashboard({ pipelines, styles = [], projects, onOpen, onCreate, onCalen
           <button
             className={`claude-btn claude-btn-sm reauth-btn${needsReauth ? ' warn' : ''}`}
             onClick={onConnect}
-            title={needsReauth ? 'Your Claude connection needs attention' : 'Re-authenticate with Claude'}>
-            <ClaudeLogo size={15} /> Re-authenticate with Claude
+            title={needsReauth ? 'An AI connection needs attention' : 'Manage AI providers'}>
+            AI Providers
           </button>
         )}
         {/* Same `.byok-btn` outline pill as its neighbours — one class, so the header row can't drift. */}
@@ -296,20 +300,20 @@ function Dashboard({ pipelines, styles = [], projects, onOpen, onCreate, onCalen
       {auth && !connected && (
         <div className="auth-hero">
           <div className="auth-hero-text">
-            <div className="auth-hero-title">Sign in with Claude to get started</div>
+            <div className="auth-hero-title">Connect AI to automate your edit</div>
             <div className="auth-hero-sub">
-              OpenNolan's AI agent uses your own Anthropic account to build and edit your videos.
-              Connect it once — your credentials stay on this Mac.
+              Choose Google Gemini or Claude, or keep editing manually without an account.
+              Your projects and the full video editor remain available in local mode.
             </div>
           </div>
           <button className="claude-btn claude-btn-lg" onClick={onConnect}>
-            <ClaudeLogo size={20} /> Authenticate with Claude
+            AI Providers
           </button>
         </div>
       )}
       {auth && connected && needsReauth && (
         <div className="auth-warn-bar">
-          <span><IconAlert size={15} /> Your Claude connection needs attention — the agent may not be able to run.</span>
+          <span><IconAlert size={15} /> An AI provider connection needs attention.</span>
           <button className="linkish" onClick={onConnect}>Re-authenticate</button>
         </div>
       )}

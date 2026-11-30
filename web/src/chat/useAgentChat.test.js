@@ -23,7 +23,10 @@ vi.mock('../api.js', () => ({
 /** An async generator that rejects the way a 4xx from /chat does. */
 const failingStream = (message) => vi.fn(async function* () { throw new Error(message) })
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  localStorage.clear()
+})
 
 describe('useAgentChat send failures', () => {
   it('returns the draft to the composer when the send is rejected', async () => {
@@ -77,6 +80,66 @@ describe('useAgentChat send failures', () => {
   it('exposes projectId so ChatPanel can load its own mention candidates', () => {
     const { result } = renderHook(() => useAgentChat('p1'))
     expect(result.current.projectId).toBe('p1')
+  })
+
+  it('routes the selected AI provider with the turn', async () => {
+    api.chatStream.mockImplementation(vi.fn(async function* () {}))
+    const aiStatus = {
+      default_provider: 'gemini',
+      providers: {
+        gemini: { configured: true, models: [{ id: 'gemini-test', label: 'Gemini Test' }] },
+      },
+    }
+    const { result } = renderHook(() => useAgentChat('p1', { aiStatus }))
+
+    await act(async () => { await result.current.send('edit this') })
+
+    expect(api.chatStream.mock.calls[0][6]).toBe('gemini')
+    expect(api.chatStream.mock.calls[0][4]).toBe('gemini-test')
+  })
+
+  it('selects a connected provider when the saved default is local', async () => {
+    api.chatStream.mockImplementation(vi.fn(async function* () {}))
+    const aiStatus = {
+      default_provider: null,
+      providers: {
+        gemini: { configured: true, models: [{ id: 'gemini-test', label: 'Gemini Test' }] },
+        claude: { configured: false, models: [] },
+      },
+    }
+    const { result } = renderHook(() => useAgentChat('p1', { aiStatus }))
+
+    await act(async () => { await result.current.send('edit this') })
+
+    expect(api.chatStream.mock.calls[0][6]).toBe('gemini')
+  })
+
+  it('persists session ids separately for each provider', async () => {
+    api.chatStream.mockImplementation(vi.fn(async function* () {
+      yield { type: 'result', session_id: 'gemini-session' }
+    }))
+    const aiStatus = {
+      default_provider: 'gemini',
+      providers: {
+        gemini: { configured: true, models: [{ id: 'gemini-test', label: 'Gemini Test' }] },
+        claude: { configured: true, models: [] },
+      },
+    }
+    const { result } = renderHook(() => useAgentChat('p1', { aiStatus }))
+
+    await act(async () => { await result.current.send('edit this') })
+    await vi.waitFor(() => {
+      const saved = api.saveThread.mock.calls.some(call => (
+        call[2].session_id === 'gemini-session'
+      ))
+      expect(saved).toBe(true)
+    })
+
+    const body = api.saveThread.mock.calls.find(call => (
+      call[2].session_id === 'gemini-session'
+    ))[2]
+    expect(body.session_id).toBe('gemini-session')
+    expect(body.provider_sessions).toEqual({ gemini: 'gemini-session' })
   })
 
   // ChatPanel keeps the @-mention sidecar alive on a rejected send, so it needs an honest

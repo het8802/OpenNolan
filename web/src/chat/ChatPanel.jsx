@@ -20,7 +20,7 @@ function bucketCount(n) {
   return '20+'
 }
 import * as api from '../api.js'
-import { ClaudeLogo, IconAlert, IconKey, IconEye, IconEyeOff, IconBrain, IconTool, IconMovie, IconChevron, IconFolder } from '../components/icons.jsx'
+import { IconAlert, IconKey, IconEye, IconEyeOff, IconBrain, IconTool, IconMovie, IconChevron, IconFolder } from '../components/icons.jsx'
 import CapabilityInstall from '../CapabilityInstall.jsx'
 
 // Group heading + icon for a mention candidate's bucket. Icons, never emoji (RULES.md).
@@ -35,7 +35,7 @@ export default function ChatPanel({ chat, disabled = false, className = '', auth
     projectId,
     messages, input, setInput, busy,
     pendingConfirm, pendingQuestion, pendingKeyRequest, pendingCapability, renderingStage, toolResults,
-    threads, activeThread, model = DEFAULT_MODEL, setModel,
+    threads, activeThread, provider, setProvider, models = [], model = DEFAULT_MODEL, setModel,
     send, stop, newChat, loadThread, resolveConfirm, answerQuestion, provideKey, skipKeyRequest,
     resolveCapability,
   } = chat
@@ -49,7 +49,11 @@ export default function ChatPanel({ chat, disabled = false, className = '', auth
   // pays when they're billed per-token — i.e. BYOK (`method: 'api_key'`). Under a Claude
   // subscription ('oauth') or a logged-in CLI ('cli') the agent runs on the user's plan and isn't
   // charged per-token, so the number would be a misleading notional figure — hide it there.
-  const showCost = auth?.method === 'api_key'
+  const selectedProvider = auth?.providers?.[provider]
+  const effectiveModels = models.length ? models : AGENT_MODELS
+  const showCost = selectedProvider?.auth_method === 'api_key'
+    || selectedProvider?.method === 'api_key'
+    || auth?.method === 'api_key'
 
   const [atBottom, setAtBottom] = useState(true)
 
@@ -229,16 +233,16 @@ export default function ChatPanel({ chat, disabled = false, className = '', auth
       {pendingQuestion && <QuestionCard q={pendingQuestion} onAnswer={answerQuestion} />}
       {pendingKeyRequest && <ApiKeyCard req={pendingKeyRequest} onProvide={provideKey} onSkip={skipKeyRequest} />}
       {pendingCapability && <CapabilityCard req={pendingCapability} onResolve={resolveCapability} />}
-      {auth && (!auth.authenticated || auth.needs_reauth) && onReconnect && (
+      {auth?.providers && (!selectedProvider?.connected || selectedProvider?.needs_reauth) && onReconnect && (
         <div className="auth-reconnect">
           <span className="auth-reconnect-msg">
             <IconAlert size={14} />
-            {auth.authenticated
-              ? 'Claude sign-in needs attention — the agent can’t run until you reconnect.'
-              : 'Connect your Anthropic account to use the agent.'}
+            {selectedProvider?.needs_reauth
+              ? 'This AI connection needs attention before the agent can run.'
+              : 'Connect an AI provider to use the agent. The editor remains available.'}
           </span>
           <button type="button" className="claude-btn claude-btn-sm" onClick={onReconnect}>
-            <ClaudeLogo size={14} /> {auth.authenticated ? 'Reconnect' : 'Sign in with Claude'}
+            AI Providers
           </button>
         </div>
       )}
@@ -315,11 +319,24 @@ export default function ChatPanel({ chat, disabled = false, className = '', auth
       <div className="composer-bar">
         <select
           className="model-select"
+          value={provider || ''}
+          onChange={e => setProvider?.(e.target.value)}
+          title="AI provider"
+        >
+          {Object.values(auth?.providers || {}).filter(item => item.configured).map(item => (
+            <option key={item.id} value={item.id}>{item.label || item.id}</option>
+          ))}
+          {!Object.values(auth?.providers || {}).some(item => item.configured) && (
+            <option value="">Local / no AI</option>
+          )}
+        </select>
+        <select
+          className="model-select"
           value={model}
           onChange={e => setModel?.(e.target.value)}
           title="Agent model (applies to your next message)"
         >
-          {AGENT_MODELS.map(m => (
+          {effectiveModels.map(m => (
             <option key={m.id} value={m.id}>
               {m.label}{m.recommended ? ' · Recommended' : ''}
             </option>

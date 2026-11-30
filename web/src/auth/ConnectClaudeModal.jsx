@@ -61,7 +61,7 @@ export default function ConnectClaudeModal({ onClose, onConnected, initialStatus
             <h3>{reauth ? 'Re-authenticate with Claude' : 'Connect your Anthropic account'}</h3>
             <div className="auth-sub">
               OpenNolan's AI agent uses your own Anthropic account to build and edit your videos.
-              Your credentials stay on this Mac.
+              Your credentials stay on this device.
             </div>
           </div>
           <button className="am-close" onClick={onClose} title="Close" aria-label="Close"><IconX /></button>

@@ -16,6 +16,7 @@ runner are deliberately NOT here yet — this is the read slice.
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import ntpath
 import os
@@ -29,7 +30,7 @@ from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -262,6 +263,10 @@ from server import outbox as outbox_mod
 from server import render_jobs as render_jobs_mod
 from server import threads as thread_store
 from server.agent_runner import AgentRunner, auth_configured
+from server.google_auth import GoogleAIAuth, GoogleAuthError
+from lib.providers.claude import ClaudeProvider
+from lib.providers.gemini import GeminiProvider
+from lib.providers.manager import AIProviderManager
 from server.render_jobs import RenderJobStore
 from server.state import FileStateSource, StateSource
 
@@ -293,6 +298,7 @@ class ChatRequest(BaseModel):
     message: str
     thread_id: Optional[str] = None
     model: Optional[str] = None  # UI-selected agent model (validated against AGENT_MODELS)
+    provider: Optional[str] = None
     # Optional with a default: an older client that sends no sidecar is unaffected.
     mentions: list[MentionRef] = []
 
@@ -304,6 +310,7 @@ class ThreadCreate(BaseModel):
 class ThreadSave(BaseModel):
     messages: list[Any] = []
     session_id: Optional[str] = None
+    provider_sessions: dict[str, str] = {}
     title: Optional[str] = None
 
 
@@ -384,6 +391,14 @@ class OAuthFinishRequest(BaseModel):
 class ApiKeyRequest(BaseModel):
     # An Anthropic API key (fallback to "Sign in with Claude"). Verified live before it is saved.
     api_key: str
+
+
+class DefaultProviderRequest(BaseModel):
+    provider: str
+
+
+class DisconnectProviderRequest(BaseModel):
+    method: Optional[str] = None
 
 
 from lib import app_paths
@@ -791,6 +806,7 @@ def create_app(
     app.state.state_source = source
     app.state.capabilities_cache = None  # lazily populated, then reused
     app.state.agent_runner = agent_runner  # injected (tests) or lazily built
+    app.state.google_auth = GoogleAIAuth()
     app.state.render_store = None  # editor render-job runner, lazily built
 
     # One product event per backend boot. No-op when opted out / posthog absent / under pytest.
@@ -815,12 +831,22 @@ def create_app(
             app.state.render_store = RenderJobStore(pdir)
         return app.state.render_store
 
-    def _runner() -> Optional[AgentRunner]:
-        if app.state.agent_runner is None and auth_configured():
+    def _runner() -> Optional[Any]:
+        if app.state.agent_runner is None:
             # Share ONE RenderJobStore with the editor so the agent's in-process
             # `render` tool runs through it (tracked/superseded), instead of the old
             # background-Bash render that broke turn attribution.
-            app.state.agent_runner = AgentRunner(repo_root=REPO_ROOT, projects_dir=pdir, render_store=_render_store())
+            claude = AgentRunner(repo_root=REPO_ROOT, projects_dir=pdir, render_store=_render_store())
+            gemini = GeminiProvider(
+                repo_root=REPO_ROOT,
+                projects_dir=pdir,
+                auth=app.state.google_auth,
+                render_store=_render_store(),
+            )
+            app.state.agent_runner = AIProviderManager(
+                [ClaudeProvider(claude, auth_check=auth_configured), gemini],
+                default_provider=settings_mod.get("default_ai_provider"),
+            )
         return app.state.agent_runner
 
     @app.get("/api/health")
@@ -1500,6 +1526,85 @@ def create_app(
             )
         return {"changed": changed, "path": str(env_config.ENV_PATH), "vars": env_config.list_env_vars()}
 
+    # ── AI providers ───────────────────────────────────────────────────────────────
+    @app.get("/api/ai/providers")
+    def ai_providers() -> dict[str, Any]:
+        runner = _runner()
+        return runner.status() if runner is not None and hasattr(runner, "status") else {
+            "mode": "local",
+            "default_provider": None,
+            "editor_available": True,
+            "providers": {},
+        }
+
+    @app.put("/api/ai/providers/default")
+    def set_default_provider(body: DefaultProviderRequest) -> dict[str, Any]:
+        runner = _runner()
+        if runner is None or not hasattr(runner, "set_default"):
+            raise HTTPException(status_code=409, detail="AI provider manager unavailable")
+        try:
+            runner.set_default(body.provider)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        settings_mod.set_value("default_ai_provider", body.provider)
+        return runner.status()
+
+    @app.get("/api/ai/providers/gemini/models")
+    def gemini_models() -> dict[str, Any]:
+        try:
+            return {"models": app.state.google_auth.list_models()}
+        except GoogleAuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/ai/providers/gemini/test")
+    def gemini_test() -> dict[str, Any]:
+        try:
+            return app.state.google_auth.test_connection()
+        except GoogleAuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/ai/providers/gemini/api-key")
+    def gemini_api_key(body: ApiKeyRequest) -> dict[str, Any]:
+        try:
+            result = app.state.google_auth.set_api_key(body.api_key)
+        except GoogleAuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        app.state.agent_runner = None
+        return result
+
+    @app.post("/api/ai/providers/gemini/oauth/start")
+    def gemini_oauth_start(request: Request) -> dict[str, Any]:
+        redirect_uri = str(request.base_url).rstrip("/") + "/api/ai/providers/gemini/oauth/callback"
+        try:
+            return app.state.google_auth.start_oauth(redirect_uri)
+        except GoogleAuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/ai/providers/gemini/oauth/callback", response_class=HTMLResponse)
+    def gemini_oauth_callback(
+        state: str = "",
+        code: str = "",
+        error: str = "",
+        error_description: str = "",
+    ) -> str:
+        if error:
+            detail = error_description or error
+            return f"<h1>Google sign-in cancelled</h1><p>{html.escape(detail)}</p>"
+        try:
+            app.state.google_auth.finish_oauth(state, code)
+        except GoogleAuthError as exc:
+            return f"<h1>Google sign-in failed</h1><p>{html.escape(str(exc))}</p>"
+        app.state.agent_runner = None
+        return "<h1>Google connected</h1><p>You can close this window.</p>"
+
+    @app.post("/api/ai/providers/gemini/disconnect")
+    def gemini_disconnect(body: DisconnectProviderRequest) -> dict[str, Any]:
+        if body.method not in (None, "oauth", "api_key"):
+            raise HTTPException(status_code=400, detail="Unknown Google connection method")
+        result = app.state.google_auth.disconnect(body.method)
+        app.state.agent_runner = None
+        return result
+
     # ── Anthropic account auth ("Sign in with Claude" / API-key fallback) ──────────
     @app.get("/api/auth/status")
     def auth_status() -> dict[str, Any]:
@@ -1672,8 +1777,7 @@ def create_app(
     async def chat(project_id: str, body: ChatRequest):
         """Stream an agent turn as Server-Sent Events.
 
-        Requires agent auth (CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY);
-        returns 503 with setup guidance otherwise. Each agent event is one
+        Requires one configured AI provider. Each agent event is one
         `data: {json}` SSE line; a `confirm_request` event pauses the agent
         until the client POSTs /agent/confirm.
         """
@@ -1689,19 +1793,22 @@ def create_app(
                 status_code=422,
                 detail="invalid asset mention — " + "; ".join(shape_errors),
             )
-        if not auth_configured():
-            raise HTTPException(
-                status_code=503,
-                detail=(
-                    "agent auth not configured. Easiest fix: install and log into "
-                    "Claude Code on this machine (`npm i -g @anthropic-ai/claude-code`, "
-                    "then `claude` to log in) — the agent then uses your subscription "
-                    "automatically. Or run `claude setup-token` and put "
-                    "CLAUDE_CODE_OAUTH_TOKEN in .env (unset ANTHROPIC_API_KEY to avoid "
-                    "per-token billing)."
-                ),
-            )
         runner = _runner()
+        provider_status = runner.status() if runner is not None and hasattr(runner, "status") else None
+        selected_provider = body.provider
+        if provider_status is not None:
+            selected_provider = selected_provider or provider_status.get("default_provider")
+            selected_status = provider_status.get("providers", {}).get(selected_provider, {})
+            if not selected_status.get("configured"):
+                raise HTTPException(
+                    status_code=503,
+                    detail="No AI provider is connected. Open Settings > AI Providers. "
+                    "The video editor remains available without AI.",
+                )
+        if provider_status is None and not auth_configured():
+            raise HTTPException(status_code=503, detail="No AI provider is connected.")
+        if provider_status is None and selected_provider is None:
+            selected_provider = "claude"
         if runner is None:
             raise HTTPException(status_code=503, detail="agent runner unavailable")
 
@@ -1709,12 +1816,24 @@ def create_app(
         # resumes that conversation (its context), not whatever ran last.
         if body.thread_id:
             thread = thread_store.get_thread(pdir, project_id, body.thread_id)
-            await runner.switch_session(project_id, thread.get("session_id") if thread else None)
+            session_kwargs = {"provider_id": body.provider} if body.provider else {}
+            stored_session = thread.get("session_id") if thread else None
+            if thread and body.provider:
+                provider_sessions = thread.get("provider_sessions", {})
+                stored_session = provider_sessions.get(body.provider)
+                if stored_session is None and body.provider == "claude":
+                    stored_session = thread.get("session_id")
+            await runner.switch_session(
+                project_id,
+                stored_session,
+                **session_kwargs,
+            )
 
         # Apply the UI-selected model when the client picked one (no-op when
         # unchanged / unknown). Keeps context across a mid-chat model switch.
         if body.model:
-            await runner.set_model(project_id, body.model)
+            model_kwargs = {"provider_id": body.provider} if body.provider else {}
+            await runner.set_model(project_id, body.model, **model_kwargs)
 
         queue: asyncio.Queue = asyncio.Queue()
         # A live turn is the truth about the credential: the model answering clears any prior
@@ -1728,10 +1847,10 @@ def create_app(
 
         async def emit(evt: dict[str, Any]) -> None:
             etype = evt.get("type")
-            if etype == "assistant" and not cleared["done"]:
+            if etype == "assistant" and not cleared["done"] and selected_provider == "claude":
                 cleared["done"] = True
                 auth_mod.clear_auth_error()
-            elif etype == "result" and evt.get("is_error"):
+            elif etype == "result" and evt.get("is_error") and selected_provider == "claude":
                 text = _evt_text(evt)
                 if auth_mod.classify_auth_error(text):
                     auth_mod.mark_auth_error(text)
@@ -1746,15 +1865,17 @@ def create_app(
             try:
                 # Same object when there are no mentions, so every existing turn is
                 # byte-for-byte unchanged.
+                provider_kwargs = {"provider_id": body.provider} if body.provider else {}
                 await runner.run_turn(
                     project_id,
                     message_with_mentions(body.message, resolved),
                     on_event=emit,
                     session_id=session_id,
+                    **provider_kwargs,
                 )
             except Exception as exc:  # surface runner failure as an SSE event
                 detail = str(exc)[:500]
-                if auth_mod.classify_auth_error(detail):
+                if selected_provider == "claude" and auth_mod.classify_auth_error(detail):
                     auth_mod.mark_auth_error(detail)
                     await queue.put({"type": "auth_error", "detail": detail})
                 else:
@@ -1873,6 +1994,7 @@ def create_app(
             thread_id,
             messages=body.messages,
             session_id=body.session_id,
+            provider_sessions=body.provider_sessions,
             title=body.title,
         )
 
