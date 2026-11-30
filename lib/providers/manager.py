@@ -18,6 +18,8 @@ class AIProviderManager:
 
     @property
     def default_provider_id(self) -> Optional[str]:
+        if self._preferred == "local":
+            return None
         if self._is_ready(self._preferred):
             return self._preferred
         for provider_id in ("gemini", "gemini_api", "claude"):
@@ -34,6 +36,9 @@ class AIProviderManager:
         return bool(self._providers[provider_id].status().get("configured"))
 
     def set_default(self, provider_id: str) -> None:
+        if provider_id == "local":
+            self._preferred = provider_id
+            return
         if provider_id not in self._providers:
             raise ProviderUnavailable(f"Unknown AI provider: {provider_id}")
         self._preferred = provider_id
@@ -50,6 +55,15 @@ class AIProviderManager:
             "editor_available": True,
             "providers": providers,
         }
+
+    @property
+    def render_store(self) -> Any:
+        """Keep the existing AgentRunner render-store surface available to the app."""
+        for provider in self._providers.values():
+            runner = getattr(provider, "runner", None)
+            if runner is not None and hasattr(runner, "render_store"):
+                return runner.render_store
+        return None
 
     def _provider(self, project_id: str, provider_id: Optional[str] = None) -> AIProvider:
         selected = provider_id or self._active_by_project.get(project_id) or self.default_provider_id
@@ -105,3 +119,28 @@ class AIProviderManager:
     async def aclose(self) -> None:
         for provider in self._providers.values():
             await provider.aclose()
+
+    def _resolve(self, method: str, *args) -> bool:
+        for provider in self._providers.values():
+            handler = getattr(provider, method, None)
+            if handler and handler(*args):
+                return True
+        return False
+
+    def resolve_confirm(self, *args) -> bool:
+        return self._resolve("resolve_confirm", *args)
+
+    def resolve_answer(self, *args) -> bool:
+        return self._resolve("resolve_answer", *args)
+
+    def resolve_key_request(self, *args) -> bool:
+        return self._resolve("resolve_key_request", *args)
+
+    def resolve_capability_request(self, *args) -> bool:
+        return self._resolve("resolve_capability_request", *args)
+
+    def cli_error_detail(self, detail: str, project_id: str) -> str:
+        provider_id = self._active_by_project.get(project_id)
+        provider = self._providers.get(provider_id) if provider_id else None
+        handler = getattr(provider, "cli_error_detail", None)
+        return handler(detail, project_id) if handler else detail

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from lib.providers.base import ProviderUnavailable
+from lib.providers.claude import ClaudeProvider
 from lib.providers.manager import AIProviderManager
 
 
@@ -83,6 +84,15 @@ def test_no_provider_reports_local_mode_and_chat_is_unavailable():
         asyncio.run(manager.run_turn("p", "hello"))
 
 
+def test_user_can_choose_local_mode_even_when_ai_is_connected():
+    manager = AIProviderManager([FakeProvider("claude"), FakeProvider("gemini")])
+
+    manager.set_default("local")
+
+    assert manager.default_provider_id is None
+    assert manager.status()["mode"] == "local"
+
+
 def test_explicit_provider_routes_turn_session_model_and_interrupt():
     claude = FakeProvider("claude")
     gemini = FakeProvider("gemini")
@@ -112,3 +122,21 @@ def test_provider_switch_does_not_modify_project_files(tmp_path: Path):
     asyncio.run(manager.run_turn("demo", "two", provider_id="gemini"))
 
     assert timeline.read_bytes() == before
+
+
+def test_claude_adapter_preserves_existing_auth_status_fields():
+    provider = ClaudeProvider(
+        object(),
+        auth_check=lambda: True,
+        status_check=lambda: {
+            "authenticated": True,
+            "method": "oauth",
+            "needs_reauth": True,
+        },
+    )
+
+    status = provider.status()
+
+    assert status["connected"] is True
+    assert status["method"] == "oauth"
+    assert status["needs_reauth"] is True

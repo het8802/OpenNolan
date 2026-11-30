@@ -26,11 +26,14 @@ def test_create_list_get_save_thread(tmp_path):
     rec = ts.create_thread(projects, "p1", title="First")
     tid = rec["thread_id"]
     assert rec["messages"] == [] and rec["session_id"] is None
+    assert rec["provider_sessions"] == {}
 
     ts.save_thread(projects, "p1", tid,
-                   messages=[{"role": "user", "text": "hi"}], session_id="sess-1", title="Hi chat")
+                   messages=[{"role": "user", "text": "hi"}], session_id="sess-1",
+                   provider_sessions={"claude": "sess-1"}, title="Hi chat")
     got = ts.get_thread(projects, "p1", tid)
     assert got["session_id"] == "sess-1"
+    assert got["provider_sessions"] == {"claude": "sess-1"}
     assert got["title"] == "Hi chat"
     assert got["messages"][0]["text"] == "hi"
     assert got["created_at"] == rec["created_at"]  # preserved

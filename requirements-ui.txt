@@ -13,3 +13,5 @@ python-multipart>=0.0.9   # asset uploads
 # smoke-runs the bundled CLI and fails the build if it crashes — do not bypass it.
 claude-agent-sdk==0.2.133  # headless agent runner; auth via `claude setup-token`
 posthog>=3.0              # product analytics + error tracking (opt-out honored; see server/analytics.py)
+google-genai>=3.6,<4      # official Gemini API SDK (streaming, files, function calling)
+google-auth-oauthlib>=1.2 # official Google Desktop OAuth + PKCE flow
