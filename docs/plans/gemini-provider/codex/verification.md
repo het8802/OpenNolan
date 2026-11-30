@@ -23,7 +23,7 @@
 
 | Check | Result |
 |---|---|
-| Gemini/provider/auth/thread focused Python suite | PASS: 44 tests |
+| Gemini/provider/auth/thread focused Python suite | PASS: 45 tests |
 | Legacy auth compatibility after full-suite finding | PASS: 9 tests |
 | Frontend Vitest suite | PASS: 426 tests |
 | Frontend production build | PASS |
